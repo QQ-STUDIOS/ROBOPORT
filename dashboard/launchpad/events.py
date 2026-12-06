@@ -85,6 +85,7 @@ class EventStore:
         self.last_state = None
         self.stop = threading.Event()
         self.budgets = {}
+        self.regrades = {}
 
     def _data(self, scope, actor=None):
         missions = self.store.list_missions()
@@ -112,7 +113,11 @@ class EventStore:
             return row
 
         return {
-            "missions": missions,
+            "missions": [
+                {**m, "verified_regrade": self.regrades[m["id"]]}
+                if m["id"] in self.regrades else m
+                for m in missions
+            ],
             "steps": [settle(v) for v in self.steps.values() if v["mission_id"] in ids],
             "agents": [settle(v) for v in self.agents.values() if v["mission_id"] in ids],
             "runtime": {k: v for k, v in self.runtime.items() if k in ids},
@@ -214,7 +219,14 @@ class EventStore:
     def sync(self, data_root):
         with self.lock:
             missions = self.store.list_missions()
-            from .artifacts import read_evidence
+            from .artifacts import passing_regrade, read_evidence
+
+            observer = {"id": "gateway", "role": "admin", "classifications": ["public", "internal"]}
+            self.regrades = {
+                mission["id"]: summary
+                for mission in missions
+                if (summary := passing_regrade(mission, data_root, observer)) is not None
+            }
 
             for mission in missions:
                 try:
@@ -222,11 +234,7 @@ class EventStore:
                         mission,
                         "artifacts/budget.json",
                         data_root,
-                        {
-                            "id": "gateway",
-                            "role": "admin",
-                            "classifications": ["public", "internal"],
-                        },
+                        observer,
                     )
                     if isinstance(evidence["content"], dict):
                         self.budgets[mission["id"]] = evidence["content"]
@@ -253,7 +261,7 @@ class EventStore:
                                 "error": "Malformed or mixed telemetry record",
                             }
                 self.offsets[str(path)] = offset
-            fingerprint = digest({"missions": missions, "budgets": self.budgets})
+            fingerprint = digest({"missions": missions, "budgets": self.budgets, "regrades": self.regrades})
             if fingerprint != self.last_state:
                 self.last_state = fingerprint
                 for sub in self.subscribers:

@@ -19,6 +19,7 @@ const MISSION_STATES = {
   running: ["cyan", "▶", "running"],
   cancelling: ["amber", "⏹", "cancelling"],
   failed: ["red", "✕", "failed"],
+  "passed-regrade": ["green", "✓", "Passed regrade"],
   completed: ["green", "✓", "completed"],
   cancelled: ["steel", "⊘", "cancelled"],
   rejected: ["red", "⊘", "rejected"],
@@ -373,7 +374,10 @@ function saveDraft() {
 
 /* ---------- mission presentation ---------- */
 function missionState(m) {
-  return MISSION_STATES[m.state] || MISSION_STATES.unknown;
+  return MISSION_STATES[displayedMissionState(m)] || MISSION_STATES.unknown;
+}
+function displayedMissionState(m) {
+  return mode === "Live" && m.verified_regrade ? "passed-regrade" : m.state;
 }
 function stateMark(m, cls = "mission-state") {
   const [tone, icon, label] = missionState(m);
@@ -386,6 +390,8 @@ function approvalLabel(m) {
   return m.state === "draft" ? "not requested" : "waiting · proposal review";
 }
 function runtimeLabel(m) {
+  if (displayedMissionState(m) === "passed-regrade")
+    return m.verified_regrade.criteria_count + " criteria passed";
   const rt = state.data?.runtime?.[m.id];
   if (m.outcome?.status)
     return m.outcome.status + (m.outcome.error ? " · error" : "");
@@ -534,7 +540,7 @@ function missionDetail(m) {
   facts.append(actions);
   box.append(facts);
   const col = node("div");
-  col.append(node("div", "Event timeline", "eyebrow"));
+  col.append(node("div", "Mission history", "eyebrow"));
   const ol = node("ol", undefined, "timeline");
   const events = [{ t: stamp(m.created_at), text: "Mission drafted · " + man.profile }];
   for (const d of m.decisions || [])
@@ -558,9 +564,15 @@ function missionDetail(m) {
     events.push({
       t: stamp(m.updated_at),
       text:
-        "Terminal outcome · " +
+        "Original execution · " +
         m.outcome.status +
-        (m.outcome.error ? " · " + text(m.outcome.error) : ""),
+        (m.outcome.error || m.outcome.runtime_outcome?.error
+          ? " · " + text(m.outcome.error || m.outcome.runtime_outcome.error) : ""),
+    });
+  if (displayedMissionState(m) === "passed-regrade")
+    events.push({
+      t: stamp(m.verified_regrade.graded_at),
+      text: "Passed regrade · " + m.verified_regrade.criteria_count + " criteria passed in two independent assessments",
     });
   for (const ev of events) {
     const li = node("li");
@@ -1330,7 +1342,10 @@ function incidentsCard() {
   const rows = [];
   for (const m of missions().slice(0, 12)) {
     const id = shortId(m.id);
-    if (m.state === "failed")
+    if (displayedMissionState(m) === "passed-regrade")
+      rows.push(["green", "✓", `Passed regrade · ${id} · ${m.manifest.profile}`,
+        `${m.verified_regrade.criteria_count} criteria passed · original result in mission history`, m]);
+    else if (m.state === "failed")
       rows.push([
         "red",
         "✕",
@@ -1501,7 +1516,9 @@ function selectEvidence(m, path) {
 function artifactsCard(m) {
   const c = card("Artifacts · typed references");
   const list = node("div", undefined, "artifact-list");
-  const hashes = m.outcome?.artifact_hashes || m.evidence_hashes || {};
+  const hashes = { ...(m.outcome?.artifact_hashes || m.evidence_hashes || {}) };
+  if (displayedMissionState(m) === "passed-regrade")
+    hashes["artifacts/regrade.json"] = m.verified_regrade.sha256;
   const names = [
     ...new Set([...STANDARD_ARTIFACTS.map((s) => s[0]), ...Object.keys(hashes)]),
   ].slice(0, 40);
@@ -1514,7 +1531,8 @@ function artifactsCard(m) {
       node("span", loaded ? artifact.bytes + " B" : "—", "size"),
       node(
         "span",
-        STANDARD_ARTIFACTS.find((s) => s[0] === name)?.[1] || "sealed artifact",
+        name === "artifacts/regrade.json" ? "verified passing regrade" :
+          STANDARD_ARTIFACTS.find((s) => s[0] === name)?.[1] || "sealed artifact",
         "type",
       ),
       node(
@@ -1781,7 +1799,7 @@ function eligibleMissions() {
     all,
     filterValue,
     eligible: all.filter(
-      (m) => filterValue === "all" || m.state === filterValue,
+      (m) => filterValue === "all" || (view === "Evidence" ? displayedMissionState(m) : m.state) === filterValue,
     ),
   };
 }
@@ -1806,7 +1824,7 @@ function reviewSelector(main) {
   for (const m of eligible) {
     const option = node(
       "option",
-      `${m.manifest.profile} · ${shortId(m.id)} · ${m.state} · ${m.manifest.objective}`,
+      `${m.manifest.profile} · ${shortId(m.id)} · ${missionState(m)[2]} · ${m.manifest.objective}`,
     );
     option.value = m.id;
     select.append(option);
@@ -1829,6 +1847,7 @@ function reviewSelector(main) {
   filterLabel.htmlFor = filter.id;
   for (const [value, text_] of [
     ["completed", "Completed"],
+    ...(view === "Evidence" ? [["passed-regrade", "Passed regrade"]] : []),
     ["failed", "Failed"],
     ["waiting-review", "Waiting review"],
     ["all", "All missions"],
