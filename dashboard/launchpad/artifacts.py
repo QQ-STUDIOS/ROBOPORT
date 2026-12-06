@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -85,6 +86,46 @@ def read_evidence(mission, relative_path, data_root, actor):
         "content": content,
         "source": "mission artifact",
     }
+
+
+def passing_regrade(mission, data_root, actor):
+    """Return a report verdict backed by the saved regrade and the original artifacts."""
+    manifest = mission["manifest"]
+    if (
+        mission["state"] != "failed"
+        or manifest.get("profile") != "jd_crew"
+        or mission.get("outcome", {}).get("runtime_outcome", {}).get("error")
+        != "grading failed or inconclusive"
+    ):
+        return None
+    try:
+        evidence = read_evidence(mission, "artifacts/regrade.json", data_root, actor)
+        record = evidence["content"]
+        grade = record["grading"]
+        rows = grade["results"]
+        if (
+            record["mission_id"] != mission["id"]
+            or record["manifest_hash"] != manifest["manifest_hash"]
+            or record["status"] != "passed"
+            or grade["pass_rate"] != 1
+            or grade["blocker_failed"] is not False
+            or grade["review_required"] is not False
+            or grade["verification"]["assessments_completed"] != 2
+            or not rows
+            or any(row["verdict"] != "PASS" for row in rows)
+        ):
+            return None
+        original = record["original_artifacts"]
+        for name in ("final_output", "grading"):
+            path = f"artifacts/{name}.json"
+            if read_evidence(mission, path, data_root, actor)["sha256"] != original[path]:
+                return None
+        graded_at = datetime.fromisoformat(record["graded_at"])
+        if graded_at.tzinfo is None:
+            return None
+        return {"graded_at": graded_at.timestamp(), "criteria_count": len(rows), "sha256": evidence["sha256"]}
+    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def build_review_context(manifest, directory):
