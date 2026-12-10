@@ -99,6 +99,21 @@ def test_an_oversized_base_fails_closed_without_dispatch(tmp_path, monkeypatch):
     assert not backend.calls
 
 
+def test_oversized_plan_can_be_omitted_while_step_and_source_evidence_fit(tmp_path, monkeypatch):
+    backend, _ = setup_grading(tmp_path, monkeypatch)
+    (tmp_path / 'plan.json').write_text(json.dumps({'unneeded-plan': 'z' * 30000}))
+    backend.config['defaults']['context_tokens'] = 12000
+    with config.runtime_config_scope(backend.config), budget.run_budget(budget.RunBudget({})):
+        result = grader.call_grader(['final evidence exists'], None, tmp_path,
+                                    supporting_evidence={'proof': 'reviewed-fixture'})
+    assert result['pass_rate'] == 1
+    assert result['verification']['assessments_completed'] == 2
+    for call in backend.calls:
+        prompt = call['messages'][0]['content']
+        assert 'reviewed-fixture' in prompt and 'x' * 100 in prompt
+        assert 'unneeded-plan' not in prompt
+
+
 @pytest.mark.parametrize('routed', [False, True])
 @pytest.mark.parametrize('fits', ['steps', 'notice', 'base', 'none'])
 def test_anthropic_fallbacks_use_token_counts(tmp_path, monkeypatch, routed, fits):

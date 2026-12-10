@@ -11,7 +11,13 @@ import requests
 def observe_readiness(repo: Path, policy: dict, runtime_config: dict) -> dict:
     now = time.time()
     blockers, observations, digests = [], [], {}
+    observed_routes = set()
     enabled = [p for p in policy.get("profiles", {}).values() if p.get("enabled")]
+    routes = sorted({
+        (route.get("base_url", "http://127.0.0.1:11434").rstrip("/"), route["model"])
+        for hint, route in runtime_config.get("models", {}).items()
+        if hint != "none" and route.get("provider") == "ollama" and route.get("model")
+    })
     if not enabled:
         blockers.append("No approved mission profile is enabled")
     expected = policy.get("expected_machine")
@@ -59,12 +65,7 @@ def observe_readiness(repo: Path, policy: dict, runtime_config: dict) -> dict:
         }
     )
     if enabled:
-        routes = {
-            (r.get("base_url", "http://127.0.0.1:11434").rstrip("/"), r["model"])
-            for k, r in runtime_config.get("models", {}).items()
-            if k != "none" and r.get("model")
-        }
-        for base, name in sorted(routes):
+        for base, name in routes:
             try:
                 result = requests.get(base + "/api/tags", timeout=1).json()
                 model = next(
@@ -73,6 +74,7 @@ def observe_readiness(repo: Path, policy: dict, runtime_config: dict) -> dict:
                 if not model or not model.get("digest"):
                     raise ValueError("configured model not installed")
                 digests[name] = model["digest"]
+                observed_routes.add((base, name))
                 observations.append(
                     {
                         "id": "model:" + name,
@@ -119,6 +121,10 @@ def observe_readiness(repo: Path, policy: dict, runtime_config: dict) -> dict:
         "expires_at": now + 30,
         "observations": observations,
         "model_digests": digests,
+        "ollama_routes": [
+            {"endpoint": base, "model": name, "observed": (base, name) in observed_routes}
+            for base, name in routes
+        ],
         "profiles": {
             k: {
                 "tools": v.get("tools", []),

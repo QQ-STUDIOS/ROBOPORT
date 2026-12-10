@@ -206,6 +206,7 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
     run.complete) that dashboard/bridge.py tails.
     """
     import time as _time
+    from roboport_runtime.handoffs import DELIVERIES_FILE, acknowledge_delivery, source_credits
     run_dir.mkdir(parents=True, exist_ok=True)
     log = run_dir / "run.log"
     crew = eval_obj.get("target") or "crew"
@@ -264,6 +265,8 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
         run_log.plan_created(plan)
 
     accumulated: dict = {}
+    deliveries = {}
+    owners = {step['id']: step['owner'] for step in plan['steps']}
     durations_ms: list[int] = []
     step_telemetry: list[dict] = []
     llm_total = tool_total = 0
@@ -283,6 +286,7 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
             run_log.step_start(sid, owner, wave=int(step.get("wave", 0)))
 
         _t_step = _time.perf_counter()
+        supplied_credits = source_credits(accumulated, owners) if live and accumulated else []
         result = (call_executor(step, accumulated, registry, runtime_dataops_grounding=dataops)
                   if dataops is not None else call_executor(step, accumulated, registry))
         dur_ms = int((_time.perf_counter() - _t_step) * 1000)
@@ -306,6 +310,10 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
             "error": result.get("error"),
         })
         ok = result["status"] == "ok"
+        if ok and supplied_credits:
+            delivery = acknowledge_delivery(step, result['output'], supplied_credits)
+            deliveries[sid] = delivery
+            result['handoff_receipt'] = delivery
         llm_total += result.get("llm_calls", 0)
         tool_total += result.get("tool_calls", 0)
         durations_ms.append(dur_ms)
@@ -358,6 +366,8 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
         run_log.run_complete(_run_summary(durations_ms, llm_total, tool_total, _t_run, _time))
     final = list(accumulated.values())[-1] if accumulated else {}
     (run_dir / "final_output.json").write_text(json.dumps(final, indent=2))
+    if live:
+        (run_dir / DELIVERIES_FILE).write_text(json.dumps(deliveries, indent=2), encoding='utf-8')
     return {"status": "ok", "steps": step_telemetry, "run_summary": _run_summary(durations_ms, llm_total, tool_total, _t_run, _time)}
 
 
@@ -381,6 +391,7 @@ def execute_run(ev: dict, run_dir: Path, registry: dict, *, config: dict, live: 
                 grade: bool, feed=None, run_log=None) -> tuple[dict, dict | None]:
     """One budget/provenance boundary includes planning through grading."""
     from roboport_runtime.budget import BudgetPersistenceError, RunBudget, run_budget
+    from roboport_runtime.handoffs import DELIVERIES_FILE, saved_receipt_artifacts, verify_closeout
     budget = RunBudget(config)
     budget.artifact_dir = run_dir.resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -394,6 +405,16 @@ def execute_run(ev: dict, run_dir: Path, registry: dict, *, config: dict, live: 
     with run_budget(budget):
         try:
             outcome = run_one(ev, run_dir, registry, config=config, feed=feed, run_log=run_log, defer_completion=True, live=live)
+            if live and outcome['status'] == 'ok':
+                plan = json.loads((run_dir / 'plan.json').read_text(encoding='utf-8'))
+                final_path = run_dir / 'final_output.json'
+                final = json.loads(final_path.read_text(encoding='utf-8')) if final_path.is_file() else None
+                delivery_path = run_dir / DELIVERIES_FILE
+                deliveries = json.loads(delivery_path.read_text(encoding='utf-8')) if delivery_path.is_file() else None
+                handoffs = verify_closeout(plan, saved_receipt_artifacts(run_dir, plan), final, deliveries)
+                (run_dir / 'handoffs.json').write_text(json.dumps(handoffs, indent=2), encoding='utf-8')
+                if not handoffs['passed']:
+                    outcome.update(status='failed', error='Handoff evidence failed verification')
             budget.remaining_seconds()
             if grade and outcome['status'] == 'ok':
                 grading = call_grader(ev['expectations'], run_dir / 'run.log', run_dir, blockers=ev.get('blockers'))

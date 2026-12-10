@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
 from contextlib import closing
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -63,6 +65,13 @@ def execute_manifest(manifest: dict, mission_dir: Path) -> dict:
         prompt=ev["prompt"] + "\nOperator objective: " + manifest["objective"],
     )
     ev["expectations"] = ev["expectations"] + manifest["success_criteria"]
+    grader = call_grader
+    if manifest["profile"] == "jd_crew":
+        fixture = (REPO / "tests/fixtures/deployment_jd.json").read_bytes()
+        reviewed_hash = manifest["project_hashes"].get("deployment_jd.json")
+        if hashlib.sha256(fixture).hexdigest() != reviewed_hash:
+            raise ValueError("reviewed project does not contain the controlled Crew Builder fixture")
+        grader = partial(call_grader, supporting_evidence=json.loads(fixture))
     if manifest["profile"] == "environment_investigation":
         from roboport_runtime.investigation import objective_criteria
 
@@ -77,7 +86,7 @@ def execute_manifest(manifest: dict, mission_dir: Path) -> dict:
     benchmark.call_planner, benchmark.call_executor, benchmark.call_grader = (
         call_planner,
         call_executor,
-        call_grader,
+        grader,
     )
     previous_provider = os.environ.get("ROBOPORT_PROVIDER")
     os.environ["ROBOPORT_PROVIDER"] = "ollama"

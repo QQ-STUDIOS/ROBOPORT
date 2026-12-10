@@ -134,7 +134,8 @@ class OllamaProvider(Provider):
         exc = self._requests.exceptions
         t0 = time.perf_counter()
         try:
-            r = self._requests.post(f"{self.host}/api/chat", json=payload, timeout=request_timeout())
+            timeout = float(self.config.get("defaults", {}).get("timeout_seconds", 60))
+            r = self._requests.post(f"{self.host}/api/chat", json=payload, timeout=request_timeout(timeout))
             r.raise_for_status()
         except exc.HTTPError as e:
             status = getattr(e.response, "status_code", None)
