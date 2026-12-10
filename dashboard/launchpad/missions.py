@@ -30,6 +30,8 @@ def terminal_artifact_inventory(directory):
             "grading.json",
             "final_output.json",
             "run.log",
+            "handoffs.json",
+            "handoff_deliveries.json",
         )
     ]
     required.append("telemetry/run.log")
@@ -383,10 +385,19 @@ class MissionManager:
         ] or outcome.get("status") not in {"completed", "failed"}:
             raise ValueError("terminal outcome does not match mission")
         if outcome["status"] == "completed":
+            from roboport_runtime.handoffs import DELIVERIES_FILE, saved_receipt_artifacts, verify_closeout
+
             if terminal_artifact_inventory(directory) != outcome.get("artifact_hashes"):
                 raise ValueError(
                     "terminal artifact hash inventory missing or mismatched"
                 )
+            artifacts = directory / "artifacts"
+            plan = json.loads((artifacts / "plan.json").read_text(encoding="utf-8"))
+            final = json.loads((artifacts / 'final_output.json').read_text(encoding='utf-8'))
+            deliveries = json.loads((artifacts / DELIVERIES_FILE).read_text(encoding='utf-8'))
+            audit = verify_closeout(plan, saved_receipt_artifacts(artifacts, plan), final, deliveries)
+            if not audit['passed'] or audit != json.loads((artifacts / 'handoffs.json').read_text(encoding='utf-8')):
+                raise ValueError('Handoff evidence is missing or mismatched')
             provenance = json.loads(
                 (directory / "artifacts/provenance.json").read_text()
             )
