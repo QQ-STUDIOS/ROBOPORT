@@ -46,7 +46,8 @@ Four parallel streams, all keyed by `job_id`:
       "job": {...},
       "technical": {...},
       "compliance": {...},
-      "match": {...}
+      "match": {...},
+      "strategy_attribution": "Strategy (Application Strategist) provided the recommendation and caveats."
     }
   ],
   "warnings": [
@@ -60,6 +61,7 @@ Four parallel streams, all keyed by `job_id`:
 - Every `job_id` from `jobs` appears in `ranked_matches` exactly once
 - Sort order: `match.priority` ASC, then `match.fit_score` DESC, then `job.posted_at` DESC
 - `summary.verdicts` counts match `ranked_matches` exactly
+- Every ranked entry explicitly credits Strategy for the recommendation and caveats
 - Output schema validates against `resources/schemas/output.schema.json#/definitions/FinalReport`
 
 ## Implementation

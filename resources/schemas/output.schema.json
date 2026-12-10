@@ -395,6 +395,9 @@
               "match": {
                 "$ref": "#/definitions/CandidateMatch"
               },
+              "strategy_attribution": {
+                "const": "Strategy (Application Strategist) provided the recommendation and caveats."
+              },
               "salary": {
                 "$ref": "#/definitions/SalaryBand"
               }

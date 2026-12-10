@@ -65,6 +65,12 @@ def load_runtime_config(repo: Path = REPO) -> dict:
         if not isinstance(data, dict):
             raise ValueError(f'runtime configuration must be a mapping: {path}')  # noqa: TRY004 — one public configuration exception
         config = _merge(config, data)
+    request_timeout = os.environ.get('ROBOPORT_OLLAMA_TIMEOUT_SECONDS')
+    if request_timeout is not None:
+        timeout = float(request_timeout)
+        if not math.isfinite(timeout) or not 1 <= timeout <= 600:
+            raise ValueError('Ollama request timeout must be between 1 and 600 seconds')
+        config.setdefault('defaults', {})['timeout_seconds'] = timeout
     for limits in (config.get('budgets') or {}).values():
         if not isinstance(limits, dict):
             raise ValueError('budget configuration must be a mapping')  # noqa: TRY004
