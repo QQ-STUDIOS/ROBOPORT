@@ -236,13 +236,21 @@ class Gateway:
                 if path.startswith("/api/launchpad/missions/") and path.endswith(
                     "/evidence"
                 ):
-                    from .artifacts import read_evidence
+                    from .artifacts import (HANDOFF_AUDIT_PATH, PUBLISHING_REPLAY_PATH, read_evidence,
+                                            read_handoff_audit, read_verified_publishing_replay)
 
                     mission = self.store.get_mission(path.split("/")[-2])
                     name = parse_qs(urlsplit(h.path).query).get(
                         "path", ["artifacts/final_output.json"]
                     )[0]
-                    value = read_evidence(mission, name, self.data_root, actor)
+                    if name in {PUBLISHING_REPLAY_PATH, HANDOFF_AUDIT_PATH}:
+                        try:
+                            reader = read_verified_publishing_replay if name == PUBLISHING_REPLAY_PATH else read_handoff_audit
+                            value = reader(mission, self.data_root, actor)
+                        except FileNotFoundError:
+                            raise HTTPError(404, 'No saved evidence is available for this view') from None
+                    else:
+                        value = read_evidence(mission, name, self.data_root, actor)
                 elif path == "/api/launchpad/readiness":
                     value = observe_readiness(
                         self.repo, self.policy, self.runtime_config

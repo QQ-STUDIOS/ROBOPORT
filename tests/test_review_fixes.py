@@ -174,6 +174,43 @@ def test_a_cancelled_mission_shows_no_running_step(tmp_path):
     assert data["steps"][0]["state"] == "cancelled" and data["agents"][0]["state"] == "cancelled"
 
 
+def test_passing_regrade_is_published_without_rewriting_failure(tmp_path):
+    import hashlib
+    from dashboard.launchpad.events import EventStore
+    from dashboard.launchpad.store import Store
+
+    store = Store(tmp_path / "launchpad" / "launchpad.sqlite3")
+    manifest = {"owner": "operator", "profile": "jd_crew", "classification": "public", "manifest_hash": "reviewed"}
+    mission = store.create_mission(manifest)
+    mission_id = mission["id"]
+    outcome = {"status": "failed", "runtime_outcome": {"error": "grading failed or inconclusive"}}
+    store.transition(mission_id, 1, "failed", {"outcome": outcome})
+    artifacts = tmp_path / "missions" / mission_id / "artifacts"
+    artifacts.mkdir(parents=True)
+    originals = {}
+    for name in ("final_output", "grading"):
+        path = artifacts / f"{name}.json"
+        path.write_text("{}", encoding="utf-8")
+        originals[f"artifacts/{path.name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (artifacts / "regrade.json").write_text(json.dumps({
+        "mission_id": mission_id, "manifest_hash": "reviewed", "status": "passed",
+        "graded_at": "2026-12-06T14:00:00+00:00", "original_artifacts": originals,
+        "grading": {"pass_rate": 1, "blocker_failed": False, "review_required": False,
+                    "verification": {"assessments_completed": 2}, "results": [{"verdict": "PASS"}]},
+    }), encoding="utf-8")
+    owner = {"id": "operator", "role": "operator", "classifications": ["public"]}
+    events = EventStore(store)
+    events.sync(tmp_path)
+    visible = events.snapshot("env", "network", owner)["data"]["missions"][0]
+    assert visible["verified_regrade"]["criteria_count"] == 1
+    assert visible["state"] == "failed" and visible["outcome"] == outcome
+    assert "verified_regrade" not in store.get_mission(mission_id)
+    assert not events.snapshot("env", "network", {**owner, "id": "another"})["data"]["missions"]
+    (artifacts / "final_output.json").write_text('{"changed":true}', encoding="utf-8")
+    events.sync(tmp_path)
+    assert "verified_regrade" not in events.snapshot("env", "network", owner)["data"]["missions"][0]
+
+
 def test_a_rejected_run_does_not_count_its_failures_twice():
     sys.path.insert(0, str(REPO / "dashboard"))
     import bridge

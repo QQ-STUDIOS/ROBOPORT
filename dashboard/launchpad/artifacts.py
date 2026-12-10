@@ -3,11 +3,15 @@
 import hashlib
 import json
 import os
+from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
 from .store import canonical
 
+PUBLISHING_REPLAY_PATH = 'artifacts/publishing_replay.json'
+HANDOFF_AUDIT_PATH = 'artifacts/handoffs.json'
 
 
 def is_reparse_point(path) -> bool:
@@ -67,7 +71,7 @@ def read_evidence(mission, relative_path, data_root, actor):
     ) != (after.st_ino, after.st_size, after.st_mtime_ns):
         raise ValueError("artifact changed or exceeds display size")
     hash_ = hashlib.sha256(body).hexdigest()
-    expected = mission.get("outcome", {}).get("artifact_hashes", {}).get(
+    expected = (mission.get("outcome") or {}).get("artifact_hashes", {}).get(
         name.as_posix()
     ) or mission.get("evidence_hashes", {}).get(name.as_posix())
     if expected and hash_ != expected:
@@ -85,6 +89,153 @@ def read_evidence(mission, relative_path, data_root, actor):
         "content": content,
         "source": "mission artifact",
     }
+
+
+def passing_regrade(mission, data_root, actor):
+    """Return a report verdict backed by the saved regrade and the original artifacts."""
+    manifest = mission["manifest"]
+    if (
+        mission["state"] != "failed"
+        or manifest.get("profile") != "jd_crew"
+        or mission.get("outcome", {}).get("runtime_outcome", {}).get("error")
+        != "grading failed or inconclusive"
+    ):
+        return None
+    try:
+        evidence = read_evidence(mission, "artifacts/regrade.json", data_root, actor)
+        record = evidence["content"]
+        grade = record["grading"]
+        rows = grade["results"]
+        if (
+            record["mission_id"] != mission["id"]
+            or record["manifest_hash"] != manifest["manifest_hash"]
+            or record["status"] != "passed"
+            or grade["pass_rate"] != 1
+            or grade["blocker_failed"] is not False
+            or grade["review_required"] is not False
+            or grade["verification"]["assessments_completed"] != 2
+            or not rows
+            or any(row["verdict"] != "PASS" for row in rows)
+        ):
+            return None
+        original = record["original_artifacts"]
+        for name in ("final_output", "grading"):
+            path = f"artifacts/{name}.json"
+            if read_evidence(mission, path, data_root, actor)["sha256"] != original[path]:
+                return None
+        graded_at = datetime.fromisoformat(record["graded_at"])
+        if graded_at.tzinfo is None:
+            return None
+        return {"graded_at": graded_at.timestamp(), "criteria_count": len(rows), "sha256": evidence["sha256"]}
+    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def read_verified_publishing_replay(mission, data_root, actor):
+    """Expose an offline replay only when its original mission evidence still matches."""
+    from roboport_runtime.assertions import check_strategy_credit, encode_artifact
+
+    manifest = mission['manifest']
+    if mission['state'] != 'completed' or manifest.get('profile') != 'jd_crew':
+        raise ValueError('Publishing replay requires a completed Crew Builder mission')
+    evidence = read_evidence(mission, PUBLISHING_REPLAY_PATH, data_root, actor)
+    record = evidence['content']
+    if (not isinstance(record, dict) or record.get('version') != 1 or record.get('mission_id') != mission['id']
+            or record.get('manifest_hash') != manifest['manifest_hash'] or not isinstance(record.get('original_artifacts'), dict)
+            or not isinstance(record.get('report'), dict) or not isinstance(record.get('verified_at'), str)
+            or datetime.fromisoformat(record['verified_at']).tzinfo is None):
+        raise ValueError('Publishing replay does not match the mission manifest')
+    sources = {}
+    for path in ('artifacts/final_output.json', 'artifacts/grading.json', 'artifacts/steps/strategy.json', 'artifacts/steps/synth.json'):
+        original = read_evidence(mission, path, data_root, actor)
+        pinned = (mission.get('outcome') or {}).get('artifact_hashes', {}).get(path)
+        if not pinned or original['sha256'] != pinned or pinned != record['original_artifacts'].get(path) or not isinstance(original['content'], dict):
+            raise ValueError('Publishing replay source evidence does not match the saved mission')
+        sources[path] = original['content']
+    report = record['report']
+    original = sources['artifacts/final_output.json']
+    strategy = sources['artifacts/steps/strategy.json']
+    publishing = sources['artifacts/steps/synth.json']
+    check = check_strategy_credit({'final_output': encode_artifact(report)})
+    if (not check or check['verdict'] != 'PASS' or strategy.get('status') != 'ok' or publishing.get('status') != 'ok'
+            or publishing.get('output') != original):
+        raise ValueError('Publishing replay does not verify Strategy credit')
+    rows = report['ranked_matches']
+    if not any(row.get('match') == strategy.get('output') for row in rows):
+        raise ValueError('Publishing replay does not carry the saved Strategy output')
+    comparison = deepcopy(report)
+    comparison['generated_at'] = original['generated_at']
+    for row in comparison['ranked_matches']:
+        row.pop('strategy_attribution')
+    if comparison != original:
+        raise ValueError('Publishing replay changes the original report beyond Strategy credit')
+    return {**evidence, 'source': 'verified offline Publishing replay'}
+
+
+def read_handoff_audit(mission, data_root, actor):
+    """Inspect saved handoffs without changing the original mission or grade."""
+    from roboport_runtime.handoffs import DELIVERIES_FILE, audit_handoffs, planned_steps, verify_closeout
+
+    plan = read_evidence(mission, 'artifacts/plan.json', data_root, actor)['content']
+    artifacts, altered = {}, set()
+    for step in planned_steps(plan):
+        step_id = step['id']
+        try:
+            artifact = read_evidence(mission, f'artifacts/steps/{step_id}.json', data_root, actor)['content']
+            if isinstance(artifact, dict):
+                artifacts[step_id] = artifact
+        except FileNotFoundError:
+            continue
+        except ValueError as exc:
+            if str(exc) != 'artifact hash mismatch':
+                raise
+            altered.add(step_id)
+    try:
+        final = read_evidence(mission, 'artifacts/final_output.json', data_root, actor)['content']
+    except FileNotFoundError:
+        final = None
+    except ValueError as exc:
+        if str(exc) != 'artifact hash mismatch':
+            raise
+        final = None
+    pinned = (mission.get('outcome') or {}).get('artifact_hashes', {})
+    saved = None
+    issues = []
+    try:
+        saved = read_evidence(mission, HANDOFF_AUDIT_PATH, data_root, actor)
+    except FileNotFoundError:
+        if HANDOFF_AUDIT_PATH in pinned:
+            issues.append('The recorded closeout check is missing.')
+    except ValueError as exc:
+        if str(exc) != 'artifact hash mismatch':
+            raise
+        issues.append('The saved closeout check does not match the recorded hash.')
+    delivery_path = f'artifacts/{DELIVERIES_FILE}'
+    delivery = None
+    try:
+        delivery = read_evidence(mission, delivery_path, data_root, actor)
+    except FileNotFoundError:
+        pass
+    except ValueError as exc:
+        if str(exc) != 'artifact hash mismatch':
+            raise
+        issues.append('Recorded handoff deliveries do not match the saved artifact hash.')
+    saved_content = saved['content'] if saved and isinstance(saved['content'], dict) else {}
+    if delivery or delivery_path in pinned or 'repairs' in saved_content:
+        audit = verify_closeout(plan, artifacts, final, delivery['content'] if delivery else None)
+    else:
+        audit = audit_handoffs(plan, artifacts, final)
+    if saved and saved['content'] != audit:
+        issues.append('The saved closeout check does not match the receiving receipts.')
+    for check in audit['checks']:
+        if {check['source_step_id'], check['receiver_step_id']} & altered:
+            check.update(status='mismatched', reason='A source or receiving artifact does not match its recorded hash.')
+    audit['passed'] = audit['passed'] and not altered and not issues
+    audit['issues'].extend(issues)
+    audit['recorded_at_closeout'] = saved is not None
+    body = canonical(audit).encode('utf-8')
+    return {'path': HANDOFF_AUDIT_PATH, 'sha256': hashlib.sha256(body).hexdigest(), 'bytes': len(body),
+            'classification': mission['manifest']['classification'], 'content': audit, 'source': 'saved handoff inspection'}
 
 
 def build_review_context(manifest, directory):

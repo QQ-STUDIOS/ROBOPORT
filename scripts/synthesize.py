@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from datetime import UTC, datetime
 
+from roboport_runtime.assertions import STRATEGY_CREDIT
+
 
 def synthesize(jobs: list[dict], technical: list[dict], compliance: list[dict], matches: list[dict]) -> dict:
     if not jobs:
@@ -23,7 +25,8 @@ def synthesize(jobs: list[dict], technical: list[dict], compliance: list[dict], 
     for mapping in maps:
         if set(mapping) != set(job_map):
             raise ValueError('missing or unexpected job boundary in synthesis')
-    rows = [{'job': job, 'technical': maps[0][jid], 'compliance': maps[1][jid], 'match': maps[2][jid]} for jid, job in job_map.items()]
+    rows = [{'job': job, 'technical': maps[0][jid], 'compliance': maps[1][jid], 'match': maps[2][jid],
+             'strategy_attribution': STRATEGY_CREDIT} for jid, job in job_map.items()]
     rows.sort(key=lambda row: row['job'].get('posted_at', ''), reverse=True)
     rows.sort(key=lambda row: (row['match']['priority'], -row['match']['fit_score']))
     for rank, row in enumerate(rows, 1):

@@ -59,6 +59,37 @@ def _quote(value):
 parse_artifact = _parse
 encode_artifact = _quote
 
+STRATEGY_CREDIT = 'Strategy (Application Strategist) provided the recommendation and caveats.'
+STRATEGY_CREDIT_EXPECTATION = 'Publishing explicitly credits Strategy for every ranked recommendation and its caveats.'
+
+
+def check_strategy_credit(sources: dict[str, str]) -> dict | None:
+    """The report contract requires explicit credit in each ranked entry."""
+    final = _parse(sources.get('final_output', 'null'))
+    plan = _parse(sources.get('plan', 'null'))
+    steps = plan.get('steps') if isinstance(plan, dict) else None
+    is_crew_report = isinstance(final, dict) and 'ranked_matches' in final or isinstance(steps, list) and any(
+        isinstance(step, dict) and step.get('owner') == 'synthesizer' and step.get('output_type') == 'FinalReport'
+        for step in steps
+    )
+    if not is_crew_report:
+        return None
+    rows = final.get('ranked_matches') if isinstance(final, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return {'verdict': 'FAIL', 'evidence': 'The Crew Builder report contains no ranked entries with Strategy credit.',
+                'citations': [], 'method': 'deterministic'}
+    missing, citations = [], []
+    for index, row in enumerate(rows):
+        credit = row.get('strategy_attribution') if isinstance(row, dict) else None
+        if credit != STRATEGY_CREDIT:
+            missing.append(f'/ranked_matches/{index}/strategy_attribution')
+        else:
+            citations.append({'source': 'final_output', 'pointer': f'/ranked_matches/{index}/strategy_attribution',
+                              'quote': _quote(credit)})
+    evidence = ('Missing or invalid Strategy credit at ' + ', '.join(missing) + '.' if missing
+                else 'Every ranked entry explicitly credits Strategy for its recommendation and caveats.')
+    return {'verdict': 'FAIL' if missing else 'PASS', 'evidence': evidence, 'citations': citations, 'method': 'deterministic'}
+
 
 def _literal(text):
     if text == 'an empty string':
