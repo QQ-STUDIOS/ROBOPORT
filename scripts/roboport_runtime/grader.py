@@ -204,7 +204,7 @@ def call_grader(
             fallbacks.insert(0, compact)
         # Two fresh, blinded calls: neither sees the other's proposed finding.
         # Disagreement is never retried away or promoted to a majority vote.
-        for _ in range(2 if expectations else 0):
+        for _ in range(2):
             delivered_sources = {}
 
             def prompt_selected(prompt):
