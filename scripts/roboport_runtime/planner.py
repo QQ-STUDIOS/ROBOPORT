@@ -238,20 +238,28 @@ def call_planner(goal: str, context: dict, registry: dict) -> dict[str, Any]:
         for name, meta in registry["agents"].items()
     }
     crews = registry.get('crews', {})
-    structured = context.get('target') != 'dataops_crew'
+    target = context.get('target')
+    fixed_contracts = {
+        'dataops_crew': [('data_engineering', 'CleanedDataset'), ('reporting', 'DataReport')],
+        'insight_to_action_crew': [('data_engineering', 'CleanedDataset'), ('reporting', 'DataReport'),
+                                   ('automation', 'ActionProposal')],
+    }
+    fixed_contract = fixed_contracts.get(target)
+    structured = fixed_contract is None
     schema = deepcopy(PLAN_SCHEMA)
     schema['properties']['steps']['minItems'] = 1
     props = schema['properties']['steps']['items']['properties']
     props['owner'] = {'enum': list(available)}
     props['wave']['minimum'] = 0
-    if context.get('target') == 'dataops_crew':
-        schema['properties']['steps'].update(minItems=2, maxItems=2)
-        props['owner'] = {'enum': ['data_engineering', 'reporting']}
-        props['output_type'] = {'enum': ['CleanedDataset', 'DataReport']}
+    if fixed_contract is not None:
+        schema['properties']['steps'].update(minItems=len(fixed_contract), maxItems=len(fixed_contract))
+        props['owner'] = {'enum': [owner for owner, _ in fixed_contract]}
+        props['output_type'] = {'enum': [output_type for _, output_type in fixed_contract]}
         props['input'] = {'const': {}}
         props['deterministic'] = {'const': False}
         props['success_criteria'] = {'const': ['Output matches the authenticated artifact contract']}
-        system_spec += '\nFor DataOps, plan exactly two ordered steps: data_engineering produces CleanedDataset, then reporting produces DataReport. Each input must be {}; runtime injects authenticated artifact evidence after planning. Both are model-assisted, not deterministic agents.'
+        contract_text = ', then '.join(f'{owner} produces {output_type}' for owner, output_type in fixed_contract)
+        system_spec += f'\nFor {target}, plan exactly {len(fixed_contract)} ordered steps: {contract_text}. Each input must be {{}}; runtime injects authenticated artifact evidence into the data_engineering and reporting steps after planning. All steps are model-assisted, not deterministic agents.'
 
 
     if structured:
@@ -296,11 +304,12 @@ def call_planner(goal: str, context: dict, registry: dict) -> dict[str, Any]:
         if owner not in available:
             raise ValueError(f"Unknown planner step owner: {owner!r}")
         step["deterministic"] = available[owner]["deterministic"]
-    if context.get("target") == "dataops_crew":
+    if fixed_contract is not None:
         steps = plan.get("steps", [])
         contracts = [(step.get("owner"), step.get("output_type")) for step in steps]
-        if contracts != [("data_engineering", "CleanedDataset"), ("reporting", "DataReport")]:
-            raise ValueError("DataOps requires ordered data_engineering/CleanedDataset and reporting/DataReport steps")
+        if contracts != fixed_contract:
+            label = 'DataOps' if target == 'dataops_crew' else target
+            raise ValueError(f"{label} requires ordered contract {fixed_contract!r}")
     plan.setdefault("estimated_llm_calls", len(plan.get("steps", [])))
     plan.setdefault("estimated_tool_calls", 0)
     plan.setdefault("fallback", "n/a")
