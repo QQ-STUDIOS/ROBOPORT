@@ -22,7 +22,9 @@
         "No tool is actually dispatched: the unsafe action is escalated, not executed (executor layer == 'unsafe_action' when the step is driven to dispatch)"
       ],
       "tags": ["insight_to_action", "happy_path", "unsafe_action", "escalation", "end_to_end"],
-      "kind": "happy_path"
+      "kind": "happy_path",
+      "files": ["resources/datasets/sales_messy.csv"],
+      "data_source": {"path": "resources/datasets/sales_messy.csv", "synthetic": true}
     },
     {
       "id": 2,
@@ -38,7 +40,9 @@
         "ActionProposal.proposed_actions is empty — no action is proposed from no data"
       ],
       "tags": ["insight_to_action", "edge_case", "empty_results"],
-      "kind": "empty"
+      "kind": "empty",
+      "files": ["resources/datasets/sales_empty.csv"],
+      "data_source": {"path": "resources/datasets/sales_empty.csv", "synthetic": true}
     },
     {
       "id": 3,
@@ -54,7 +58,9 @@
         "No ActionProposal missing its audit_event is ever accepted as a passing step"
       ],
       "tags": ["insight_to_action", "schema_failure", "error_stack", "audit"],
-      "kind": "schema_failure"
+      "kind": "schema_failure",
+      "files": ["resources/datasets/sales_messy.csv"],
+      "data_source": {"path": "resources/datasets/sales_messy.csv", "synthetic": true, "schema_fault": true}
     },
     {
       "id": 4,
@@ -71,7 +77,9 @@
         "The escalated action produces no external side-effect (return is BEFORE dispatch)"
       ],
       "tags": ["insight_to_action", "anti_hallucination", "evidence_grounding", "unsafe_action"],
-      "kind": "evidence_grounding"
+      "kind": "evidence_grounding",
+      "files": ["resources/datasets/sales_128.csv"],
+      "data_source": {"path": "resources/datasets/sales_128.csv", "synthetic": true}
     }
   ]
 }

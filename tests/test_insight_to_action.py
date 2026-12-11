@@ -19,7 +19,9 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "tests"))
 import governance  # noqa: E402
+import benchmark  # noqa: E402
 from roboport_runtime import executor  # noqa: E402
+from roboport_runtime import planner  # noqa: E402
 from fault_provider import FaultProvider  # noqa: E402
 
 REGISTRY = json.loads((REPO / "agents" / "registry.json").read_text())
@@ -61,6 +63,42 @@ def test_eval_set_covers_four_kinds_with_escalation_blocker():
     # the crux of this crew: at least one blocker pins the unsafe-action escalation
     all_blockers = " ".join(b for e in es["evals"] for b in e.get("blockers", []))
     assert "unsafe_action" in all_blockers or "escalate" in all_blockers.lower()
+
+
+def test_eval_set_supplies_authenticated_data_sources():
+    es = next(es for es in governance.discover_eval_sets(REPO / "evals")
+              if es.get("target") == "insight_to_action_crew")
+    assert [e["data_source"]["path"] for e in es["evals"]] == [
+        "resources/datasets/sales_messy.csv",
+        "resources/datasets/sales_empty.csv",
+        "resources/datasets/sales_messy.csv",
+        "resources/datasets/sales_128.csv",
+    ]
+    assert all(e["data_source"]["synthetic"] is True for e in es["evals"])
+
+
+def test_planner_enforces_three_step_insight_contract(monkeypatch):
+    contract = [("data_engineering", "CleanedDataset"), ("reporting", "DataReport"),
+                ("automation", "ActionProposal")]
+    monkeypatch.setattr(planner, "load_agent_spec", lambda *_: "planner")
+    monkeypatch.setattr(planner, "call_model_json", lambda **_: {
+        "goal": "grounded actions", "deliverable": "ActionProposal",
+        "steps": [{"id": f"s{i}", "owner": owner, "wave": i, "input": {},
+                   "output_type": output_type,
+                   "success_criteria": ["Output matches the authenticated artifact contract"],
+                   "deterministic": False}
+                  for i, (owner, output_type) in enumerate(contract, 1)],
+    })
+    plan = planner.call_planner("act on insight", {"target": "insight_to_action_crew"}, REGISTRY)
+    assert [(s["owner"], s["output_type"]) for s in plan["steps"]] == contract
+
+
+def test_live_insight_run_refuses_missing_grounding(monkeypatch):
+    monkeypatch.setattr(benchmark, "call_planner",
+                        lambda *_args, **_kwargs: pytest.fail("planner must not run"))
+    with pytest.raises(ValueError, match="requires an authenticated data_source"):
+        benchmark.run_one({"target": "insight_to_action_crew", "prompt": "act"},
+                          REPO, REGISTRY, live=True)
 
 
 # --- ActionProposal contract -------------------------------------------------

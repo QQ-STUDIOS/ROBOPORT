@@ -215,10 +215,21 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
     _t_run = _time.perf_counter()
 
     context = {**eval_obj.get("context", {}), "target": crew}
+    crew_meta = registry.get('crews', {}).get(crew, {})
+    crew_edges = crew_meta.get('edges', [])
+    grounded_data_crew = (
+        crew_meta.get('entry') == 'data_engineering'
+        and any(edge.get('from') == 'data_engineering'
+                and edge.get('to') == 'reporting'
+                and edge.get('type') == 'CleanedDataset'
+                for edge in crew_edges)
+    )
     dataops = None
-    if crew == 'dataops_crew' and live:
+    if grounded_data_crew and live:
         from roboport_runtime.dataops import prepare_context
         context['data_source'] = eval_obj.get('data_source', context.get('data_source'))
+        if not context['data_source']:
+            raise ValueError(f'{crew} requires an authenticated data_source for live execution')
         dataops = prepare_context(context, run_dir / 'artifacts')
         context['artifact_facts'] = dataops['facts']
     plan = call_planner(eval_obj["prompt"], context=context, registry=registry)
@@ -239,13 +250,16 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
 
     if dataops is not None:
         expected = [('data_engineering', 'CleanedDataset'), ('reporting', 'DataReport')]
+        if crew == 'insight_to_action_crew':
+            expected.append(('automation', 'ActionProposal'))
         if [(s.get('owner'), s.get('output_type')) for s in plan['steps']] != expected:
-            raise ValueError('DataOps plan must preserve the ordered CleanedDataset -> DataReport crew contract')
+            raise ValueError(f'{crew} plan must preserve its ordered grounded-data crew contract')
         for wave, step in enumerate(plan['steps']):
             step['wave'] = wave
-            step['input'] = {'dataops_grounding': dataops,
-                             'instruction': 'The runtime has actually processed the source CSV. Return the supplied dataset contract for data_engineering or supplied report contract for reporting, exactly. Do not invent or rewrite artifact facts or report text.'}
-            step['allowed_tools'] = []
+            if step['owner'] in ('data_engineering', 'reporting'):
+                step['input'] = {'dataops_grounding': dataops,
+                                 'instruction': 'The runtime has actually processed the source CSV. Return the supplied dataset contract for data_engineering or supplied report contract for reporting, exactly. Do not invent or rewrite artifact facts or report text.'}
+                step['allowed_tools'] = []
 
     (run_dir / "plan.json").write_text(json.dumps(plan, indent=2))
     jsonl_append(log, {"event": "plan_emitted", "ts": datetime.now(timezone.utc).isoformat()})
@@ -287,8 +301,9 @@ def run_one(eval_obj: dict, run_dir: Path, registry: dict, feed=None, run_log=No
 
         _t_step = _time.perf_counter()
         supplied_credits = source_credits(accumulated, owners) if live and accumulated else []
+        grounded_step = dataops is not None and owner in ('data_engineering', 'reporting')
         result = (call_executor(step, accumulated, registry, runtime_dataops_grounding=dataops)
-                  if dataops is not None else call_executor(step, accumulated, registry))
+                  if grounded_step else call_executor(step, accumulated, registry))
         dur_ms = int((_time.perf_counter() - _t_step) * 1000)
 
         jsonl_append(log, {
