@@ -114,6 +114,20 @@ def _default_model(provider: str, hint: str) -> str:
     return DEFAULT_MODELS[provider][_suffix(hint)]
 
 
+def config_for_crew(config: dict, crew: str | None) -> dict:
+    """Apply a crew's Ollama binding without mutating the shared config."""
+    model = config.get('ollama_crew_models', {}).get(crew)
+    if not model or wrapper_provider():
+        return config
+    routes = {
+        hint: {**route, 'model': model}
+        for hint, route in config.get('models', {}).items()
+        if hint != 'none' and route.get('provider') == 'ollama'
+        and not os.environ.get(_model_env('ollama', hint))
+    }
+    return _merge(config, {'models': routes}) if routes else config
+
+
 def resolved_model(hint: str, config: dict, provider: str | None = None) -> dict:
     """Route for ``hint``; with ``provider``, a route that provider can serve.
 

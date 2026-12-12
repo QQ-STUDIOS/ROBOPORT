@@ -34,6 +34,7 @@ import json
 import os
 import sys
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -406,7 +407,11 @@ def execute_run(ev: dict, run_dir: Path, registry: dict, *, config: dict, live: 
                 grade: bool, feed=None, run_log=None) -> tuple[dict, dict | None]:
     """One budget/provenance boundary includes planning through grading."""
     from roboport_runtime.budget import BudgetPersistenceError, RunBudget, run_budget
+    from roboport_runtime.config import config_for_crew, runtime_config_scope
     from roboport_runtime.handoffs import DELIVERIES_FILE, saved_receipt_artifacts, verify_closeout
+    effective = config_for_crew(config, ev.get('target')) if live else config
+    config_scope = runtime_config_scope(effective) if effective is not config else nullcontext()
+    config = effective
     budget = RunBudget(config)
     budget.artifact_dir = run_dir.resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -417,7 +422,7 @@ def execute_run(ev: dict, run_dir: Path, registry: dict, *, config: dict, live: 
     # Persist before the first provider call, so failed startup is auditable.
     (run_dir / 'provenance.json').write_text(json.dumps(metadata, indent=2))
     grading = None
-    with run_budget(budget):
+    with config_scope, run_budget(budget):
         try:
             outcome = run_one(ev, run_dir, registry, config=config, feed=feed, run_log=run_log, defer_completion=True, live=live)
             if live and outcome['status'] == 'ok':
@@ -494,14 +499,9 @@ def main() -> int:
                 call_grader as _live_grader,
             )
             from roboport_runtime.client import health_check, provider  # type: ignore
+            from roboport_runtime.config import config_for_crew, runtime_config_scope
         except ImportError as e:
             print(f"--live requires `pip install -r requirements.txt`: {e}", file=sys.stderr)
-            return 2
-        try:
-            health_check()
-            print(f"--live: provider={provider().name}", file=sys.stderr)
-        except RuntimeError as e:
-            print(f"--live preflight failed: {e}", file=sys.stderr)
             return 2
         global call_planner, call_executor, call_grader
         call_planner, call_executor, call_grader = _live_planner, _live_executor, _live_grader
@@ -518,6 +518,15 @@ def main() -> int:
     if not evals:
         print(f"no evals found for target='{args.target}' in {args.eval_set}", file=sys.stderr)
         return 2
+    if args.live:
+        try:
+            for target in dict.fromkeys(ev.get("target", args.target) for ev in evals):
+                with runtime_config_scope(config_for_crew(config, target)):
+                    health_check()
+                    print(f"--live: target={target} provider={provider().name}", file=sys.stderr)
+        except RuntimeError as e:
+            print(f"--live preflight failed: {e}", file=sys.stderr)
+            return 2
 
     label = args.label or now_label()
     out_dir = Path(args.out) if args.out else (REPO / "evals" / "benchmarks" / label)

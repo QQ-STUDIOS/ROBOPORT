@@ -24,7 +24,8 @@ ANTHROPIC_CONFIG = {"models": {
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     for name in ("ANTHROPIC_MODEL_REASONING", "ANTHROPIC_MODEL_DEFAULT", "OLLAMA_MODEL_REASONING",
-                 "OLLAMA_MODEL_DEFAULT", "OLLAMA_HOST", "ROBOPORT_PROVIDER"):
+                 "OLLAMA_MODEL_DEFAULT", "OLLAMA_HOST", "ROBOPORT_PROVIDER",
+                 "ROBOPORT_OLLAMA_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -65,3 +66,37 @@ def test_anthropic_provider_uses_its_own_models(monkeypatch):
     p = providers.AnthropicProvider()
     assert p.model_for("reasoning-strong") == DEFAULT_MODELS["anthropic"]["REASONING"]
     assert p.model_for("any") == DEFAULT_MODELS["anthropic"]["DEFAULT"]
+
+
+def test_live_crew_runs_use_isolated_ollama_routes(tmp_path, monkeypatch):
+    import json
+    from shutil import copyfile
+
+    import benchmark
+    from roboport_runtime import client
+    from roboport_runtime.config import load_runtime_config, runtime_config_scope
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    copyfile(REPO / "config/agent_config.yaml", config_dir / "agent_config.yaml")
+    config = load_runtime_config(tmp_path)
+
+    def inspect_routes(ev, run_dir, registry, **kwargs):
+        for hint in ("reasoning-strong", "tool-use-capable", "any"):
+            assert client.provider().model_for(hint) == expected
+        return {"status": "failed", "steps": []}
+
+    monkeypatch.setattr(benchmark, "run_one", inspect_routes)
+    with runtime_config_scope(config):
+        for crew, expected in [
+            ("insight_to_action_crew", "qwen3.8:27b-q4_K_M"),
+            ("dataops_crew", "qwen3:14b"),
+        ]:
+            run_dir = tmp_path / crew
+            ev = {"id": 1, "target": crew, "prompt": "CPU-only routing regression"}
+            outcome, _ = benchmark.execute_run(ev, run_dir, {}, config=config, live=True, grade=False)
+            # A failure from the stub is expected. An assertion in the stub produces an error field.
+            assert outcome == {"status": "failed", "steps": []}
+            provenance = json.loads((run_dir / "provenance.json").read_text())
+            assert provenance["config"]["models"]["any"]["model"] == expected
+        assert client.provider().model_for("any") == "qwen3:14b"
