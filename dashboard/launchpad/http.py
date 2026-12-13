@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -10,6 +11,26 @@ from urllib.parse import parse_qs, urlsplit
 
 from .policy import validate_manifest
 from .readiness import observe_readiness
+
+# Village/DIGI-HUB (:5173) and Command Center (:5180) share the workstation with
+# Launch Pad (:4242). Browsers treat different ports as same-site (or cross-site
+# for localhost vs 127.0.0.1) — allow those companion Origins on loopback only.
+# CSRF on POST is unchanged. Override with QQ_LAUNCHPAD_ALLOWED_ORIGINS (CSV).
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_DEFAULT_COMPANION_PORTS = frozenset({5173, 5180})
+
+
+def _loopback_companion_origins(server_port: int) -> set[str]:
+    ports = {int(server_port), *_DEFAULT_COMPANION_PORTS}
+    origins: set[str] = set()
+    for port in ports:
+        for host in ("127.0.0.1", "localhost", "[::1]"):
+            origins.add(f"http://{host}:{port}")
+    for part in os.environ.get("QQ_LAUNCHPAD_ALLOWED_ORIGINS", "").split(","):
+        value = part.strip().rstrip("/")
+        if value:
+            origins.add(value)
+    return origins
 
 
 class HTTPError(ValueError):
@@ -51,15 +72,25 @@ class Gateway:
         h.wfile.write(payload)
 
     def check_origin(self, h):
-        expected = "127.0.0.1:" + str(h.server.server_port)
+        port = str(h.server.server_port)
         host = h.headers.get("Host", "")
-        allowed = {expected, "localhost:" + str(h.server.server_port)}
-        if host not in allowed or (
-            h.headers.get("Origin") and h.headers["Origin"] != "http://" + host
-        ):
+        allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        if host not in allowed_hosts:
             raise HTTPError(403, "Host or Origin rejected")
-        if h.headers.get("Sec-Fetch-Site") not in {None, "same-origin", "none"}:
-            raise HTTPError(403, "Cross-site request rejected")
+
+        companions = _loopback_companion_origins(h.server.server_port)
+        origin = h.headers.get("Origin")
+        if origin and origin not in companions:
+            raise HTTPError(403, "Host or Origin rejected")
+
+        site = h.headers.get("Sec-Fetch-Site")
+        if site in {None, "same-origin", "none", "same-site"}:
+            return
+        # localhost ↔ 127.0.0.1 is cross-site in Chromium; allow only when Origin
+        # is an explicit loopback companion (Village / board / this gateway).
+        if site == "cross-site" and origin and origin in companions:
+            return
+        raise HTTPError(403, "Cross-site request rejected")
 
     def body(self, h):
         try:

@@ -881,6 +881,7 @@ function draftCard() {
     [
       ["environment_investigation", "REA investigation → governed proposal"],
       ["jd_crew", "JD crew · controlled deployment fixture"],
+      ["dataops_crew", "DataOps · sales_messy → DataReport (proof)"],
     ],
     initialProfile,
   );

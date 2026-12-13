@@ -54,11 +54,12 @@ def execute_manifest(manifest: dict, mission_dir: Path) -> dict:
         "approved_roots": [manifest["project_root"]],
         "workspace": str(mission_dir / "rea"),
     }
-    eval_file = (
-        "deployment_jd.json"
-        if manifest["profile"] == "jd_crew"
-        else "environment_investigation.json"
-    )
+    if manifest["profile"] == "jd_crew":
+        eval_file = "deployment_jd.json"
+    elif manifest["profile"] == "dataops_crew":
+        eval_file = "dataops_evals.json"
+    else:
+        eval_file = "environment_investigation.json"
     ev = json.loads((REPO / "evals" / eval_file).read_text())["evals"][0]
     ev.update(
         target=manifest["profile"],
@@ -72,6 +73,13 @@ def execute_manifest(manifest: dict, mission_dir: Path) -> dict:
         if hashlib.sha256(fixture).hexdigest() != reviewed_hash:
             raise ValueError("reviewed project does not contain the controlled Crew Builder fixture")
         grader = partial(call_grader, supporting_evidence=json.loads(fixture))
+    if manifest["profile"] == "dataops_crew":
+        fixture = (REPO / "resources/datasets/sales_messy.csv").read_bytes()
+        reviewed_hash = manifest["project_hashes"].get("sales_messy.csv")
+        if hashlib.sha256(fixture).hexdigest() != reviewed_hash:
+            raise ValueError(
+                "reviewed project does not contain the controlled sales_messy.csv fixture"
+            )
     if manifest["profile"] == "environment_investigation":
         from roboport_runtime.investigation import objective_criteria
 

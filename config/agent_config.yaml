@@ -51,6 +51,12 @@ models:
     model: null
 
 # -----------------------------------------------------------------------------
+# The grounded AB3 evals selected this Ollama model for insight-to-action.
+# DataOps uses the shared bindings above. Explicit model env overrides win.
+ollama_crew_models:
+  insight_to_action_crew: qwen3.8:27b-q4_K_M
+
+# -----------------------------------------------------------------------------
 # Per-agent overrides. Use sparingly — prefer adjusting the model binding
 # above. These exist for the cases where one agent legitimately needs a
 # different temperature or a tighter ceiling than its peers.
