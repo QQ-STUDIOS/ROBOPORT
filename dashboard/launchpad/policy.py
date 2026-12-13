@@ -16,7 +16,7 @@ from .store import digest
 from .artifacts import is_reparse_point
 
 SUPPORTED_TOOLS = {"rea_analyze_project"}
-SUPPORTED_PROFILES = {"environment_investigation", "jd_crew"}
+SUPPORTED_PROFILES = {"environment_investigation", "jd_crew", "dataops_crew"}
 
 
 def load_policy(path: Path):
@@ -62,6 +62,8 @@ def component_inventory(repo: Path):
             "integrations/rea/package-lock.json",
             "evals/deployment_jd.json",
             "evals/environment_investigation.json",
+            "evals/dataops_evals.json",
+            "resources/datasets/sales_messy.csv",
         )
     )
     return {
