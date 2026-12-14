@@ -2,7 +2,7 @@
 # Install with:  pip install -r requirements-dev.txt
 
 # Linter / formatter
-ruff>=0.17.6
+ruff>=0.17.7
 
 # Type checking
 mypy>=2.4.1
